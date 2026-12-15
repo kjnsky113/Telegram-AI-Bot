@@ -58,8 +58,8 @@ Hoặc reply vào tin thành viên: /remind daily 09:00 | nội dung
 /reminders — xem lịch của nhóm
 /cancel ID — hủy lịch nhắc
 Giờ Việt Nam (UTC+7).
-V3: /deep câu hỏi (chủ bot, chat riêng), /remember kiến thức (chủ bot), /clearhistory (xóa hội thoại của mình), /historymode on|off (chủ bot), /usage, /budget tháng ngày mỗi-nhân-viên (USD), /status.
-Ảnh và tài liệu: gửi riêng với AZAI, ghi câu hỏi ở caption (chủ bot).
+V3: /deep câu hỏi (mọi thành viên trong nhóm đã bật AI hoặc chủ bot trong chat riêng), /remember kiến thức (chủ bot), /clearhistory (xóa hội thoại của mình), /historymode on|off (chủ bot), /usage, /budget tháng ngày mỗi-nhân-viên (USD), /status.
+Ảnh và tài liệu: mọi thành viên trong nhóm đã bật AI; chủ bot dùng cả chat riêng. Ghi câu hỏi ở caption hoặc reply vào ảnh/file với câu hỏi. Không gửi dữ liệu bí mật.
 /task @username | nội dung (hoặc reply thành viên: /task nội dung); /tasks; /done ID.
 Trong nhóm chủ bot có thể nói: AZAI, nhắc @username lúc 18:00 mỗi ngày: nội dung. Bot yêu cầu /confirm mã trước khi lưu lịch.'''
 
@@ -200,7 +200,7 @@ def sender_context(u):
     return {'user_id':user.id,'username':user.username or '', 'display_name':user.full_name[:150], 'is_owner':owner(u)}
 
 async def answer(u,c,q,force_web=False,automatic=False,deep=False,attachment=None,doc=None):
-    if not permitted(u): return
+    if not u.effective_user or u.effective_user.is_bot or u.effective_message.sender_chat or not permitted(u): return
     if not q or len(q)>3000:
         if not automatic: await say(u,'Nhập câu hỏi từ 1 đến 3000 ký tự.')
         return
@@ -217,7 +217,7 @@ async def answer(u,c,q,force_web=False,automatic=False,deep=False,attachment=Non
     scope=history_scope(u); hist=STATE.history(*scope) if history_allowed(u) else []
     # No personal/group conversation history or attachments in public search requests.
     web_on=(DBASE.get(OWNER,'webmode','on') if public_private else DBASE.get(cid(u),'webmode','on' if private(u) else 'off'))=='on'
-    model=select_model(q,owner(u),MODEL,STAFF_MODEL,deep,bool(attachment or doc))
+    model=DEEP if deep and (owner(u) or not private(u)) else select_model(q,owner(u),MODEL,STAFF_MODEL,deep,bool(attachment or doc))
     if force_web and (not web_on or not safe_public(q)): await say(u,'Web chưa bật hoặc câu hỏi chứa dữ liệu không phù hợp để tìm công khai.'); return
     try:
         await c.bot.send_chat_action(chat_id=cid(u),action='typing',message_thread_id=u.effective_message.message_thread_id)
@@ -230,7 +230,7 @@ async def answer(u,c,q,force_web=False,automatic=False,deep=False,attachment=Non
             except Exception as e: logging.warning('Routing failed: %s',type(e).__name__)
             if force_web and not query: await say(u,'Không xác nhận được câu hỏi công khai. Hãy diễn đạt lại, không kèm dữ liệu riêng.'); return
         if query:
-            result=await call_ai(u,model,query,WEB_INSTRUCTIONS+' Trả lời đầy đủ theo độ phức tạp; nếu nguồn không thống nhất, nêu rõ.'+address_instructions(u,web=True),out=3500 if owner(u) else 2200,web=True,effort='medium' if owner(u) else 'low')
+            result=await call_ai(u,model,query,WEB_INSTRUCTIONS+' Trả lời đầy đủ theo độ phức tạp; nếu nguồn không thống nhất, nêu rõ.'+address_instructions(u,web=True),out=6000 if deep else (3500 if owner(u) else 2200),web=True,effort='high' if deep else ('medium' if owner(u) else 'low'))
             chunks=citation_messages(result)
             if not chunks: await say(u,'Em chưa nhận được nguồn web có thể kiểm chứng. Hãy thử lại bằng /web câu hỏi cụ thể.'); return
             for chunk in chunks: await u.effective_message.reply_text(chunk,parse_mode='HTML',disable_web_page_preview=True)
@@ -254,14 +254,25 @@ async def answer(u,c,q,force_web=False,automatic=False,deep=False,attachment=Non
         code=getattr(e,'status_code',None)
         await say(u,('AI gặp lỗi '+str(code)+'. ' if code else 'AI đang gặp lỗi. ')+'Chủ bot kiểm tra API key, quyền model, số dư hoặc giới hạn. Em chưa xác minh được câu trả lời.')
 
-async def ask(u,c): await answer(u,c,rest(u))
+async def ask(u,c):
+    q=rest(u)
+    orig=u.effective_message.reply_to_message
+    if orig and (orig.photo or orig.document):
+        await media(u,c,source=orig,question=q or 'Hãy phân tích nội dung này, nêu thông tin quan trọng và giới hạn.'); return
+    await answer(u,c,q)
 async def web(u,c): await answer(u,c,rest(u),force_web=True)
 async def deep(u,c):
-    if await guard(u,only_private=True): await answer(u,c,rest(u),deep=True)
+    if not permitted(u) or (private(u) and not owner(u)): return
+    q=rest(u); orig=u.effective_message.reply_to_message
+    if orig and (orig.photo or orig.document):
+        await media(u,c,source=orig,question=q or 'Hãy phân tích chuyên sâu nội dung này.',deep=True); return
+    await answer(u,c,q,deep=True)
 async def incoming(u,c):
     m=u.effective_message
     if not m or not u.effective_user or u.effective_user.is_bot or m.sender_chat: return
     if not permitted(u): return
+    if m.reply_to_message and (m.reply_to_message.photo or m.reply_to_message.document):
+        await media(u,c,source=m.reply_to_message,question=m.text); return
     if owner(u):
         if private(u):
             match=re.match(r'(?is)^(?:azai[, :]*)?(?:hãy )?(?:ghi nhớ|nhớ cho anh|lưu kiến thức)\s*[:：]\s*(.+)$',m.text)
@@ -317,7 +328,7 @@ async def budget(u,c):
     await usage(u,c)
 async def status(u,c):
     if not await guard(u,only_private=True): return
-    await say(u,f'AZAI V3.1 - Xưng hô\nModel chủ bot: {MODEL}\nModel nhân viên: {STAFF_MODEL}\nModel nhẹ: {ROUTER}\n/deep: {DEEP}\nAPI key: '+('đã cấu hình' if KEY else 'chưa cấu hình')+'\nWeb và chat tự nhiên đã tích hợp. /ask hoặc /web để kiểm tra kết nối thật.')
+    await say(u,f'AZAI V3.2 - AI cho mọi thành viên\nModel chủ bot: {MODEL}\nModel nhân viên: {STAFF_MODEL}\nModel nhẹ: {ROUTER}\n/deep: {DEEP}\nAPI key: '+('đã cấu hình' if KEY else 'chưa cấu hình')+'\nWeb và chat tự nhiên đã tích hợp. /ask hoặc /web để kiểm tra kết nối thật.')
 async def task(u,c):
     if not await guard(u,only_group=True): return
     raw=rest(u); orig=u.effective_message.reply_to_message; uid=None
@@ -339,19 +350,34 @@ async def done(u,c):
     except ValueError: await say(u,'/done ID'); return
     ok=STATE.done(cid(u),ident,u.effective_user.id,u.effective_user.username,owner(u))
     await say(u,'✅ Đã đánh dấu hoàn thành.' if ok else 'Không tìm thấy việc đang mở được giao cho bạn.')
-async def media(u,c):
-    if not await guard(u,only_private=True): return
-    m=u.effective_message; q=m.caption or 'Hãy phân tích nội dung này, nêu thông tin quan trọng và giới hạn.'
+async def media(u,c,*,source=None,question=None,deep=False):
+    # Members in enabled groups can analyze media; owner-only private media remains unchanged.
+    sender=u.effective_user
+    current=u.effective_message
+    if not sender or sender.is_bot or not current or current.sender_chat: return
+    if private(u) and not owner(u):
+        if permitted(u): await say(u,'Chức năng ảnh và tài liệu được mở cho thành viên trong nhóm đã bật AI.')
+        return
+    if not permitted(u): return
+    m=source or current
+    q=question or m.caption
+    if not q and not private(u):
+        return  # A plain file is not an explicit request; reply to it or include a caption.
+    q=q or 'Hãy phân tích nội dung này, nêu thông tin quan trọng và giới hạn.'
+    if len(q)>3000: await say(u,'Nhập câu hỏi tối đa 3000 ký tự nhé.'); return
     obj=m.photo[-1] if m.photo else m.document
     if not obj or (obj.file_size and obj.file_size>MAX_FILE): await say(u,'File/ảnh tối đa 8 MB.'); return
+    if not LIMITS.allow([(('media-user',sender.id),3),(('media-chat',cid(u)),10),(('media-all',0),20)]):
+        await say(u,'Đang giới hạn lượt phân tích ảnh/file. Thử lại sau một phút.'); return
     try:
         data=bytes(await (await c.bot.get_file(obj.file_id)).download_as_bytearray())
+        if len(data)>MAX_FILE: await say(u,'File/ảnh tối đa 8 MB.'); return
         if m.photo or (m.document and (m.document.mime_type or '').startswith('image/')):
-            image=await asyncio.to_thread(image_content,data); await answer(u,c,q,attachment=image)
+            image=await asyncio.to_thread(image_content,data); await answer(u,c,(q+'\nNếu là bảng số liệu, đọc từng dòng, ghi rõ đơn vị, tính lại tổng và nêu giả định; không đoán số bị mờ hoặc tỷ lệ quy đổi chưa được cung cấp.') if len(q)<2800 else q,attachment=image,deep=deep)
         else:
             doc=await asyncio.to_thread(extract,m.document.file_name or '',data)
             if not can_remember(doc): await say(u,'Tài liệu có dấu hiệu chứa dữ liệu nhạy cảm. Hãy che trước khi gửi.'); return
-            await answer(u,c,q+' (Chỉ phân tích phần trích xuất có sẵn; có thể không đủ toàn bộ file.)',doc=doc)
+            await answer(u,c,q[:2850]+' (Chỉ phân tích phần trích xuất có sẵn; có thể không đủ toàn bộ file.)',doc=doc,deep=deep)
     except Exception as e:
         logging.warning('Attachment failed: %s',type(e).__name__); await say(u,'Không đọc được file/ảnh. Hỗ trợ ảnh, PDF có chữ, DOCX, XLSX, TXT, CSV tối đa 8 MB. PDF scan hãy gửi ảnh từng trang.')
 
@@ -417,6 +443,6 @@ def main():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,incoming))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.ALL,media))
     app.add_error_handler(error)
-    print('AZAI V3 đang chạy.' if OWNER else 'Chế độ lấy ID: nhắn /id cho bot, sau đó điền OWNER_ID và khởi động lại.',flush=True)
+    print('AZAI V3.2 đang chạy.' if OWNER else 'Chế độ lấy ID: nhắn /id cho bot, sau đó điền OWNER_ID và khởi động lại.',flush=True)
     app.run_polling(allowed_updates=['message'],drop_pending_updates=False)
 if __name__=='__main__': main()
