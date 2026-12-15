@@ -1,0 +1,4 @@
+python-telegram-bot[job-queue]>=22.0,<23
+openai>=1.70,<3
+python-dotenv>=1.0,<2
+tzdata>=2025.1
