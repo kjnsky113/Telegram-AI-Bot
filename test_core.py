@@ -3,6 +3,7 @@ from datetime import datetime
 from core import DB, TZ, parse_schedule, normalize
 class CoreTests(unittest.TestCase):
     def setUp(self): self.db=DB(':memory:')
+    def tearDown(self): self.db.c.close()
     def test_memory_isolation(self):
         self.db.learn(1,'example','Giá bao nhiêu','60%')
         self.db.learn(2,'example','Giá bao nhiêu','50%')

@@ -1,43 +1,28 @@
-# Telegram AI Bot Cloud V1
+# AZAI V3 — Personal Intelligence (Cloud)
 
-Chạy bot trên Railway (hoặc máy chủ Docker khác), không cần mở máy tính cá nhân. Sau khi thiết lập, sử dụng bot trên Telegram. Đây là mã nguồn sẵn để triển khai, chưa phải bot đã được host.
+## 1. Cập nhật bot đang chạy, không tạo bot mới
+1. Sao lưu Railway Volume hiện tại bằng chức năng Backups nếu gói hỗ trợ. Giữ nguyên service, Volume và Variables. Không xóa Volume. V3 giữ file `bot.sqlite3`, thêm bảng mới với `CREATE TABLE IF NOT EXISTS`; bảng kiến thức và lịch nhắc V1/V2 giữ nguyên.
+2. Giải nén ZIP. Mở GitHub repository Telegram-AI-Bot cũ → Add file → Upload files. Tải các file cấp gốc (đặc biệt `bot.py`, `core.py`, `web_ai.py`, `intelligence.py`, `attachments.py`, `Dockerfile`, `requirements.txt`, `railway.toml`), Commit changes. Không upload token, API key, `.env` thật hay database. Các file `.env.example` chỉ là mẫu; không cần upload nếu trình duyệt ẩn file.
+3. Railway thường tự deploy commit mới. Nếu chưa, deploy commit mới nhất. Deploy Logs phải có `AZAI V3 đang chạy.`. Chỉ chạy một replica. Nếu có lỗi, rollback bản trước, không xóa volume. Nếu rollback, V1/V2 không dùng các bảng mới V3 nhưng vẫn dùng các bảng cũ.
+4. Giữ nguyên TELEGRAM_BOT_TOKEN, OPENAI_API_KEY, OWNER_ID (ID số). V3 chủ động bỏ qua OPENAI_MODEL và OPENAI_WEB_MODEL cũ để dùng GPT-6.2 Sol. Có thể cấu hình AZAI_OWNER_MODEL / AZAI_STAFF_MODEL nếu cần; mặc định đều gpt-6.2-sol, lời chào đơn giản và phân loại tìm kiếm dùng gpt-6-luna. /deep dùng gpt-6.3-astra. Nếu dự án API chưa có quyền model, xem https://platform.openai.com/docs/models hoặc kiểm tra project; không tự động chuyển model khi lỗi. Các model tùy chọn trong bảng giá nội bộ: gpt-6-luna, gpt-6.1-terra, gpt-6.2-sol, gpt-6.3-astra, gpt-5.4-mini, gpt-4.1-mini (model cũ có thể bị ngừng cung cấp).
+5. Trong chat riêng, dùng `/status`, `/ask Xin chào`, rồi hỏi bình thường không cần lệnh. Thử `/web Giá vàng hôm nay tại Việt Nam?` để kiểm tra nguồn. Thử hỏi nối tiếp, `/memory`, gửi ảnh có caption, `/usage`. Nếu gặp lỗi API 401/429/404, kiểm tra key, số dư, quyền model, rate limit; không gửi key qua chat hỗ trợ.
+6. Trong nhóm: `/enable`, `/mode smart`, `/webmode on`, `/autolearn on`. Nếu bot không nhận tin thường: BotFather `/setprivacy` Disable, thêm lại bot nếu cần. Thông báo thành viên rằng AI nhận câu hỏi và có thể lưu cặp hỏi đáp. Lịch sử nhóm mặc định tắt; chỉ bật `/historymode on` sau khi thông báo. `/privateaccess off` để người ngoài không dùng chi phí của anh; bật `on` trong chat riêng nếu thực sự cần.
 
-## Cài đặt một lần (có thể sử dụng trình duyệt)
+## 2. Các tính năng V3
+- Chat tự nhiên trong chat riêng của chủ bot, nhóm theo chế độ mention/smart/all. Smart dùng mẫu từ khóa, có thể bỏ sót hoặc nhận nhầm. Người ngoài nhắn riêng mặc định bị chặn; nếu bật privateaccess, chỉ dùng AI công khai.
+- Web search Responses API khi cần kiểm chứng câu hỏi công khai. `/web câu hỏi` yêu cầu tìm web. Nguồn lấy từ annotation URL của API. Không tự tải toàn bộ Internet; không tự lưu thông tin web thành tri thức được xác nhận. Nếu không có dẫn nguồn, bot báo chưa kiểm chứng. Truy vấn tìm kiếm tách riêng khỏi tài liệu, bộ nhớ và lịch sử nội bộ; câu hỏi nối tiếp có thể cần nhắc lại chủ đề khi tìm web. Bộ lọc bí mật không hoàn hảo. Không gửi mật khẩu, mã thẻ, số thẻ, OTP, dữ liệu nhạy cảm.
+- Hội thoại lưu cục bộ SQLite, phân vùng chat/chủ đề/người dùng. Tối đa 100 cặp gần nhất mỗi phạm vi, 8 cặp gần nhất được đưa vào ngữ cảnh (có cắt độ dài). Chat riêng chủ bot mặc định bật; nhóm mặc định tắt. `/clearhistory` xóa lịch sử của chính người gọi trong chat, không xóa kiến thức đã dạy hoặc dữ liệu phía nhà cung cấp. `/historymode off` ngừng lưu và dùng lịch sử, không xóa bản đã lưu. `/remember nội dung` hoặc `AZAI, ghi nhớ: nội dung` (chat riêng chủ bot) ghi kiến thức dài hạn do chủ bot chỉ định. `/teach câu hỏi | câu trả lời` tốt hơn cho truy xuất chính xác. `/globalteach` và `/globalrule` được chia sẻ với nhóm, không dùng cho bí mật riêng. Không fine-tune model, không đồng bộ tài khoản ChatGPT.
+- Chủ bot gửi ảnh, PDF có chữ, DOCX, XLSX, TXT/CSV/MD/JSON trong chat riêng, có thể ghi câu hỏi trong caption. Tối đa 8 MB, PDF 40 trang đầu, XLSX 10 sheet đầu và 200 dòng x 30 cột/sheet, trích tối đa 30.000 ký tự. XLSX đọc giá trị đã lưu, không tính lại công thức. PDF scan gửi ảnh từng trang. Ảnh được thu nhỏ tối đa 1600px. Không lưu ảnh/tài liệu trong SQLite; chỉ phân tích lượt hiện tại, không có kho file lâu dài và không thực thi mã, macro. Nội dung được gửi API OpenAI.
+- Chủ bot có thể đặt lịch nhóm bằng `AZAI, nhắc @username lúc 18:00 mỗi ngày: Gửi báo cáo` rồi gửi `/confirm mã` trong 5 phút. Chỉ mẫu tiếng Việt này, không phải agent hiểu mọi kiểu chỉ thị. Lệnh /remind cũ vẫn hỗ trợ nhắc theo ngày cụ thể hoặc daily và reply vào thành viên. /disable không hủy lịch nhắc.
+- `/task @username | Nội dung` trong nhóm hoặc reply nhân viên rồi `/task Nội dung`; `/tasks` chủ bot xem 50 việc mới nhất; `/done ID` người được giao hoặc chủ bot đánh dấu xong. Username có thể đổi; ưu tiên giao bằng reply để lưu ID. Chưa tự kiểm chứng việc hoàn thành, chưa tự nhắc việc chưa xong hay tổng hợp KPI nâng cao. Có thể đặt lịch nhắc riêng bằng /remind.
 
-1. Mở https://t.me/BotFather trên Telegram, gửi `/newbot`, đặt tên và username. Giữ bí mật token.
-2. Mở https://platform.openai.com/api-keys, tạo API key, cấu hình thanh toán và hạn mức sử dụng phù hợp. Không gửi API key hoặc bot token vào nhóm/chat khác.
-3. Tạo repository **private** tại https://github.com/new. Giải nén gói này, upload nội dung thư mục gốc lên repository (bao gồm Dockerfile, railway.toml, bot.py, core.py, requirements.txt). Không upload file .env chứa bí mật.
-4. Mở https://railway.com, tạo project từ GitHub repo vừa tạo. Gắn Volume vào service, mount path `/data`. Bot sẽ dừng nếu nhận thấy chạy trên Railway mà chưa có Volume, để tránh mất dữ liệu.
-5. Trong Variables của service, nhập `TELEGRAM_BOT_TOKEN` và `OPENAI_API_KEY`, tùy chọn `OPENAI_MODEL=gpt-4.1-mini`. Chưa cần OWNER_ID nếu chưa biết ID. Không cần domain công khai hay port vì bot nhận cập nhật bằng polling.
-6. Deploy. Tắt chế độ Serverless/sleep nếu có; dùng một replica duy nhất. Không chạy cùng token ở máy chủ khác. Kiểm tra Logs.
-7. Mở chat riêng với bot, gửi `/id`. Sao chép User ID của chính mình vào biến `OWNER_ID` trên Railway và redeploy. Khi chưa có OWNER_ID bot chỉ dùng để lấy ID; không tự nhận người dùng đầu tiên làm chủ.
-8. Thêm bot vào nhóm, cho phép gửi tin nhắn. Để học từ reply bình thường, gửi `/setprivacy` cho BotFather, chọn bot, Disable và thêm lại bot vào nhóm nếu cần. Thông báo thành viên về việc bot đọc và lưu mẫu hỏi đáp; không dùng nhóm chứa dữ liệu nhạy cảm.
-9. Trong nhóm, chủ bot gửi `/enable`, `/autolearn on` nếu muốn tự học. Kiểm tra bằng `/ask` và tạo một lịch thử.
+## 3. Chi phí và điều khiển
+- Mặc định dự toán API: 60 USD/tháng, 4 USD/ngày, 0.8 USD/người dùng không phải chủ bot/ngày. Các ngưỡng là tổng của các cuộc gọi V3 (kể cả router). Chủ bot có thể `/budget 60 4 0.8` trong chat riêng, hoặc thay số theo ngân sách. `/usage` xem dự toán tích lũy; `/status` xem model đang cấu hình. Cảnh báo khoảng 80% ngân sách tháng qua chat riêng chủ bot.
+- Trước mỗi lượt API, dự phòng theo mức tiêu thụ ước tính và hạn mức output/web. Lượt thất bại hoặc thiếu usage giữ khoản dự phòng; lượt thành công thay dự phòng bằng chi phí ước tính từ usage và số lượt search. Dự phòng có thể chặn sớm hoặc thiếu so với hóa đơn thật. Giá lấy theo Standard short context (16/12/2026); bỏ qua chiết khấu cache, thuế, một số phụ phí. Search giả định $0.01/call và token tính theo model. Không đảm bảo trần chi tiêu tuyệt đối, không phải hóa đơn OpenAI. Theo dõi https://platform.openai.com/usage và ngân sách project. Không gồm chi phí Railway, V1/V2 hoặc các ứng dụng khác dùng chung key. Để dừng API, tắt quyền truy cập nhóm hoặc key ở Railway/OpenAI; lịch nhắc không gọi AI. Không tự chuyển model khi chạm ngân sách, nhằm tránh trả lời kém chất lượng không báo trước.
+- Giới hạn tốc độ 6/người, 15/chat, 30/toàn bot/phút; tối đa 3 API chạy đồng thời; 2 lượt web search cho nhân viên và 3 cho chủ bot/lượt web. Các giới hạn tốc độ trong RAM reset khi restart, sổ chi phí và lịch lưu Volume. Thời gian dùng Việt Nam.
 
-## Điều khiển ngay trên Telegram
+## 4. Lệnh cũ giữ nguyên
+/id, /enable, /disable, /teach, /learn, /rule, /globalteach, /globalrule, /memory, /forget ID, /globalmemory, /globalforget ID, /autolearn on|off, /ask, /web, /mode mention|smart|all, /webmode on|off, /privateaccess on|off, /remind @username | daily 18:00 | nội dung, /reminders, /cancel ID.
 
-- `/start` hoặc `/help` — hướng dẫn.
-- `/teach Câu hỏi | Câu trả lời` — dạy mẫu trong chat.
-- Reply câu hỏi với `/learn Câu trả lời` — học thủ công.
-- `/autolearn on` hoặc `/autolearn off` — bật/tắt học câu reply của chủ bot.
-- `/rule Nội dung` — quy tắc trong nhóm.
-- `/memory`, `/forget ID` — xem/xóa bộ nhớ của chat.
-- Chat riêng: `/globalteach Câu hỏi | Câu trả lời`, `/globalrule Nội dung`, `/globalmemory`, `/globalforget ID` — kiến thức chung.
-- `/ask Nội dung` — hỏi AI; chủ bot cũng có thể chat tự nhiên trong chat riêng.
-- `/remind @username | daily 18:00 | Nộp báo cáo` — nhắc hằng ngày trong nhóm.
-- `/remind @username | 2027-01-01 09:00 | Nội dung` — nhắc một lần (chọn ngày tương lai).
-- Reply tin của thành viên: `/remind daily 18:00 | Nội dung` — nhắc bằng user ID, kể cả không có username.
-- `/reminders`, `/cancel ID` — xem/hủy lịch nhóm.
-- `/disable` — tắt AI và tự học, không hủy lịch nhắc đang hoạt động.
-
-Lịch sử dụng múi giờ Việt Nam. Bot chỉ học từ câu trả lời chủ bot, không tự huấn luyện lại mô hình, không truy xuất lịch sử nhóm trước khi được thêm. Bot không tự động trả lời mọi tin nhắn nhóm: thành viên dùng /ask. Các mẫu liên quan và câu hỏi có thể được gửi đến OpenAI để sinh câu trả lời.
-
-## Chi phí và vận hành
-
-Railway: https://railway.com/pricing. API tính riêng theo sử dụng. Kiểm tra thanh toán, ngân sách, tình trạng dịch vụ và sao lưu volume định kỳ trong Railway. Không xóa volume khi cập nhật chương trình. Một số sự cố hạ tầng có thể làm lịch gửi muộn; khởi động lại sẽ xử lý lịch còn đến hạn. Nếu ngắt kết nối ngay sau gửi và trước khi ghi nhận, có thể gửi trùng.
-
-Tài liệu: https://docs.railway.com/volumes ; https://docs.railway.com/builds/dockerfiles ; https://core.telegram.org/bots/faq
-
-## Kiểm thử
-
-`python -m unittest test_core.py` kiểm tra logic nội bộ. Cần token, key và một nhóm thử để kiểm tra tích hợp thực tế. Không đưa bí mật vào repo hoặc file ZIP.
+## 5. Kiểm thử và giới hạn
+`python -m py_compile *.py`; `python -m unittest discover -v` (21 test offline). Kiểm tra logic SQLite, dữ liệu cũ, tách phạm vi lịch sử, giới hạn phí, quyền hoàn thành việc, trích văn bản và ảnh, URL citation. Không kiểm thử thật Telegram, OpenAI, Railway trong môi trường tạo ZIP (không có token/key, SDK Telegram/OpenAI chưa cài ở môi trường kiểm thử). Docker sẽ cài thư viện theo requirements lúc build. Phải test live sau deploy. Không có cam kết chính xác tuyệt đối, không có toàn bộ công cụ hay trí nhớ của ChatGPT. Không gửi bí mật; chỉ đưa kiến thức được phép chia sẻ vào bộ nhớ nhóm. Mã nguồn V3 là bản nâng cấp thử nghiệm, không phải hệ thống doanh nghiệp đã qua audit bảo mật.
