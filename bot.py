@@ -1,4 +1,4 @@
-import os, logging, json, re, html, asyncio, secrets
+import os, logging, json, re, html, asyncio, secrets, time
 from pathlib import Path
 from datetime import datetime
 from dotenv import load_dotenv
@@ -54,6 +54,9 @@ Dành cho chủ bot:
 /autolearn on hoặc off — học từ reply của chủ bot trong nhóm
 /remind @username | 2027-01-01 09:00 | nội dung
 /remind @username | daily 09:00 | nội dung
+/remind @username | every 2h | nội dung
+/remindhere — chọn nhóm/chủ đề nhận nhắc từ chat riêng
+/remindalias Công | @kokome68 — đặt tên gọi cho người nhận trong nhóm
 Hoặc reply vào tin thành viên: /remind daily 09:00 | nội dung
 /reminders — xem lịch của nhóm
 /cancel ID — hủy lịch nhắc
@@ -61,7 +64,7 @@ Giờ Việt Nam (UTC+7).
 V3: /deep câu hỏi (mọi thành viên trong nhóm đã bật AI hoặc chủ bot trong chat riêng), /remember kiến thức (chủ bot), /clearhistory (xóa hội thoại của mình), /historymode on|off (chủ bot), /usage, /budget tháng ngày mỗi-nhân-viên (USD), /status.
 Ảnh và tài liệu: mọi thành viên trong nhóm đã bật AI; chủ bot dùng cả chat riêng. Ghi câu hỏi ở caption hoặc reply vào ảnh/file với câu hỏi. Không gửi dữ liệu bí mật.
 /task @username | nội dung (hoặc reply thành viên: /task nội dung); /tasks; /done ID.
-Trong nhóm chủ bot có thể nói: AZAI, nhắc @username lúc 18:00 mỗi ngày: nội dung. Bot yêu cầu /confirm mã trước khi lưu lịch.'''
+Chủ bot có thể nói: em nhắc Công cứ 2 tiếng 1 lần trong nhóm cho anh "nội dung". Đặt /remindhere và /remindalias trong nhóm trước nếu ra lệnh từ chat riêng. /reminders và /cancel ID trong nhóm để xem/hủy.'''
 
 
 def owner(u): return bool(OWNER and u.effective_user and u.effective_user.id==OWNER)
@@ -267,10 +270,94 @@ async def deep(u,c):
     if orig and (orig.photo or orig.document):
         await media(u,c,source=orig,question=q or 'Hãy phân tích chuyên sâu nội dung này.',deep=True); return
     await answer(u,c,q,deep=True)
+# Store interval schedules in the existing daily TEXT column (no database migration).
+# Existing HH:MM schedules continue to work unchanged.
+def interval_seconds(value):
+    match=re.fullmatch(r'every:(\d+)',value or '')
+    if not match: return None
+    seconds=int(match.group(1))
+    return seconds if 300<=seconds<=604800 else None
+
+def parse_reminder_time(raw,now=None):
+    now=now or datetime.now(TZ)
+    match=re.fullmatch(r'every\s+(\d{1,5})\s*([mh])',raw.strip(),re.I)
+    if match:
+        n=int(match.group(1)); sec=n*(3600 if match.group(2).lower()=='h' else 60)
+        if not 300<=sec<=604800: raise ValueError('Chu kỳ từ 5 phút đến 7 ngày.')
+        return int(now.timestamp())+sec, f'every:{sec}'
+    return parse_schedule(raw,now)
+
+def schedule_label(value):
+    sec=interval_seconds(value)
+    if sec: return f' (mỗi {sec//3600} giờ)' if sec%3600==0 else f' (mỗi {sec//60} phút)'
+    return ' (hằng ngày)' if value else ''
+
+class ReminderDB(DB):
+    def sent(self,r):
+        sec=interval_seconds(r['daily'])
+        if sec:
+            # Schedule the next occurrence from actual delivery; no catch-up spam after downtime.
+            with self.c: self.c.execute('UPDATE reminders SET due=?,tries=0 WHERE id=? AND active=1',(int(time.time())+sec,r['id']))
+        else: super().sent(r)
+
+def alias_key(name):
+    clean=re.sub(r'^(?:ku|cu|em zai|em trai|em|anh|chị)\s+','',name.strip(),flags=re.I)
+    return 'remind_alias:'+normalize(clean)
+
+def natural_reminder(text):
+    # Only explicit imperative forms; no AI inference or untrusted text execution.
+    text=text.strip()
+    if not re.match(r'(?i)^(?:(?:azai|em|e)[, :]+)?(?:hãy\s+)?nhắc\s+',text): return None
+    match=re.fullmatch(r'(?is)(?:(?:azai|em|e)[, :]+)?(?:hãy\s+)?nhắc\s+(.+?)\s+(?:cứ\s+|mỗi\s+)(\d{1,5})\s*(tiếng|giờ|phút)(?:\s+(?:1|một)\s+lần)?(?:\s+trong nhóm)?(?:\s+cho\s+(?:anh|a))?\s*(?:[:：]\s*(.+)|["“](.+)["”])',text)
+    if match:
+        target,n,unit,colon,quoted=match.groups()
+        return target.strip(),f'every {n}{"m" if unit.lower()=="phút" else "h"}',(colon or quoted).strip().strip('"“”')
+    match=re.fullmatch(r'(?is)(?:(?:azai|em|e)[, :]+)?(?:hãy\s+)?nhắc\s+(.+?)\s+lúc\s+(\d{1,2}:\d{2})\s+mỗi ngày(?:\s+trong nhóm)?(?:\s+cho\s+(?:anh|a))?\s*(?:[:：]\s*(.+)|["“](.+)["”])',text)
+    if match:
+        target,clock,colon,quoted=match.groups()
+        return target.strip(),'daily '+clock,(colon or quoted).strip().strip('"“”')
+    return None
+
+async def remindhere(u,c):
+    if not await guard(u,only_group=True): return
+    if not permitted(u): await say(u,'Anh bật /enable trong nhóm trước.'); return
+    DBASE.set(0,'remind_destination',json.dumps([cid(u),u.effective_message.message_thread_id]))
+    await say(u,'✅ Đã chọn nhóm/chủ đề này làm nơi gửi lịch nhắc từ chat riêng của anh. /remindhere ở nhóm khác để đổi.')
+
+async def remindalias(u,c):
+    if not await guard(u,only_group=True): return
+    parts=[x.strip() for x in rest(u).split('|',1)]
+    if len(parts)!=2 or not 1<=len(parts[0])<=100 or not re.fullmatch(r'@[A-Za-z0-9_]{5,32}',parts[1]):
+        await say(u,'/remindalias Công | @kokome68'); return
+    DBASE.set(cid(u),alias_key(parts[0]),parts[1]); await say(u,f'✅ Đã lưu tên gọi {parts[0]} → {parts[1]} cho lịch nhắc nhóm này.')
+
+async def handle_natural_reminder(u,c,text):
+    if not owner(u): return False
+    parsed=natural_reminder(text)
+    if not parsed: return False
+    target,when,body=parsed
+    if private(u):
+        try: chat,thread=json.loads(DBASE.get(0,'remind_destination','null')); assert isinstance(chat,int) and chat<0 and (thread is None or isinstance(thread,int))
+        except (ValueError,TypeError,AssertionError): await say(u,'Anh vào nhóm muốn nhận lịch và gửi /remindhere một lần rồi nhắn lại yêu cầu cho em.'); return True
+    else: chat,thread=cid(u),u.effective_message.message_thread_id
+    if DBASE.get(chat,'enabled')!='on': await say(u,'Nhóm nhận lịch chưa bật AI. Anh gửi /enable trong nhóm trước.'); return True
+    if not re.fullmatch(r'@[A-Za-z0-9_]{5,32}',target): target=DBASE.get(chat,alias_key(target),'')
+    if not re.fullmatch(r'@[A-Za-z0-9_]{5,32}',target): await say(u,'Em chưa biết username người cần nhắc. Anh dùng @username hoặc đặt /remindalias Tên | @username trong nhóm.'); return True
+    if not body or len(body)>1800 or not can_remember(body): await say(u,'Nội dung nhắc không hợp lệ hoặc có dấu hiệu chứa bí mật.'); return True
+    try: due,repeat=parse_reminder_time(when)
+    except ValueError: await say(u,'Giờ không hợp lệ. Chu kỳ hỗ trợ từ 5 phút tới 7 ngày.'); return True
+    # Duplicate Telegram updates or repeated commands must not multiply reminders.
+    existing=next((r for r in DBASE.reminders(chat) if r['thread']==thread and r['target'].casefold()==target.casefold() and r['body']==body and r['daily']==repeat),None)
+    if existing: await say(u,f'Em đã có lịch #{existing["id"]} cho {target}{schedule_label(repeat)}, không tạo trùng.'); return True
+    ident=DBASE.add_reminder(chat,thread,target,None,body,due,repeat)
+    await say(u,f'✅ Em đã lưu lịch #{ident}: {target}{schedule_label(repeat)}\nNội dung: {body}\nLần đầu: {datetime.fromtimestamp(due,TZ):%d/%m/%Y %H:%M} (giờ Việt Nam).\nHủy bằng /cancel {ident} trong nhóm nhận lịch.')
+    return True
+
 async def incoming(u,c):
     m=u.effective_message
     if not m or not u.effective_user or u.effective_user.is_bot or m.sender_chat: return
     if not permitted(u): return
+    if await handle_natural_reminder(u,c,m.text): return
     if m.reply_to_message and (m.reply_to_message.photo or m.reply_to_message.document):
         await media(u,c,source=m.reply_to_message,question=m.text); return
     if owner(u):
@@ -328,7 +415,7 @@ async def budget(u,c):
     await usage(u,c)
 async def status(u,c):
     if not await guard(u,only_private=True): return
-    await say(u,f'AZAI V3.2 - AI cho mọi thành viên\nModel chủ bot: {MODEL}\nModel nhân viên: {STAFF_MODEL}\nModel nhẹ: {ROUTER}\n/deep: {DEEP}\nAPI key: '+('đã cấu hình' if KEY else 'chưa cấu hình')+'\nWeb và chat tự nhiên đã tích hợp. /ask hoặc /web để kiểm tra kết nối thật.')
+    await say(u,f'AZAI V3.3 - Nhắc tự động\nModel chủ bot: {MODEL}\nModel nhân viên: {STAFF_MODEL}\nModel nhẹ: {ROUTER}\n/deep: {DEEP}\nAPI key: '+('đã cấu hình' if KEY else 'chưa cấu hình')+'\nWeb và chat tự nhiên đã tích hợp. /ask hoặc /web để kiểm tra kết nối thật.')
 async def task(u,c):
     if not await guard(u,only_group=True): return
     raw=rest(u); orig=u.effective_message.reply_to_message; uid=None
@@ -391,16 +478,16 @@ async def remind(u,c):
     elif len(parts)==3:
         target,when,body=parts
         if not re.fullmatch(r'@[A-Za-z0-9_]{5,32}',target): await say(u,'Nhập @username hợp lệ hoặc reply vào tin nhắn của thành viên.'); return
-    else: await say(u,'/remind @username | daily 09:00 | nội dung\nHoặc reply vào thành viên: /remind 2027-01-01 09:00 | nội dung'); return
+    else: await say(u,'/remind @username | daily 09:00 | nội dung\n/remind @username | every 2h | nội dung\nHoặc reply vào thành viên: /remind 2027-01-01 09:00 | nội dung'); return
     if not body or len(body)>1800 or not can_remember(body): await say(u,'Nội dung từ 1 đến 1800 ký tự, không chứa bí mật.'); return
-    try: due,daily=parse_schedule(when)
-    except ValueError: await say(u,'Giờ sai hoặc đã qua. Dùng YYYY-MM-DD HH:MM hoặc daily HH:MM (giờ Việt Nam).'); return
+    try: due,daily=parse_reminder_time(when)
+    except ValueError: await say(u,'Giờ sai hoặc đã qua. Dùng YYYY-MM-DD HH:MM, daily HH:MM hoặc every 2h (giờ Việt Nam).'); return
     ident=DBASE.add_reminder(cid(u),u.effective_message.message_thread_id,target,uid,body,due,daily)
-    await say(u,f'✅ Lịch #{ident}: {target}\n{datetime.fromtimestamp(due,TZ):%d/%m/%Y %H:%M}'+(' (hằng ngày)' if daily else '')+f'\n{body}')
+    await say(u,f'✅ Lịch #{ident}: {target}\n{datetime.fromtimestamp(due,TZ):%d/%m/%Y %H:%M}'+schedule_label(daily)+f'\n{body}')
 async def reminders(u,c):
     if not await guard(u,only_group=True): return
     rows=DBASE.reminders(cid(u))
-    await say(u,'\n'.join(f"#{r['id']} {r['target']} | {datetime.fromtimestamp(r['due'],TZ):%d/%m %H:%M} {'(hằng ngày)' if r['daily'] else ''} | {r['body'][:180]}" for r in rows) or 'Không có lịch nhắc đang hoạt động.')
+    await say(u,'\n'.join(f"#{r['id']} {r['target']} | {datetime.fromtimestamp(r['due'],TZ):%d/%m %H:%M} {schedule_label(r['daily'])} | {r['body'][:180]}" for r in rows) or 'Không có lịch nhắc đang hoạt động.')
 async def cancel(u,c):
     if not await guard(u,only_group=True): return
     try: ident=int(rest(u))
@@ -434,15 +521,15 @@ def main():
         raise SystemExit('Chua gan Railway Volume. Gan volume tai /data de bao ve bo nho.')
     data_dir=Path(volume or os.getenv('DATA_DIR',str(BASE)))
     data_dir.mkdir(parents=True,exist_ok=True)
-    DBASE=DB(data_dir/'bot.sqlite3')
+    DBASE=ReminderDB(data_dir/'bot.sqlite3')
     STATE=State(DBASE)
     AI=AsyncOpenAI(api_key=KEY,timeout=100,max_retries=0) if KEY else None
     app=Application.builder().token(TOKEN).post_init(init).concurrent_updates(8).build()
-    commands={'start':start,'help':start,'id':ids,'enable':enable,'disable':disable,'teach':teach,'globalteach':teach,'learn':learn,'rule':rule,'globalrule':rule,'memory':memory,'globalmemory':memory,'forget':forget,'globalforget':forget,'autolearn':autolearn,'ask':ask,'web':web,'mode':mode,'webmode':webmode,'privateaccess':privateaccess,'remind':remind,'reminders':reminders,'cancel':cancel,'deep':deep,'remember':remember,'clearhistory':clearhistory,'historymode':historymode,'usage':usage,'budget':budget,'status':status,'confirm':confirm,'task':task,'tasks':tasks,'done':done}
+    commands={'start':start,'help':start,'id':ids,'enable':enable,'disable':disable,'teach':teach,'globalteach':teach,'learn':learn,'rule':rule,'globalrule':rule,'memory':memory,'globalmemory':memory,'forget':forget,'globalforget':forget,'autolearn':autolearn,'ask':ask,'web':web,'mode':mode,'webmode':webmode,'privateaccess':privateaccess,'remind':remind,'remindhere':remindhere,'remindalias':remindalias,'reminders':reminders,'cancel':cancel,'deep':deep,'remember':remember,'clearhistory':clearhistory,'historymode':historymode,'usage':usage,'budget':budget,'status':status,'confirm':confirm,'task':task,'tasks':tasks,'done':done}
     for name,fn in commands.items(): app.add_handler(CommandHandler(name,fn))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,incoming))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.ALL,media))
     app.add_error_handler(error)
-    print('AZAI V3.2 đang chạy.' if OWNER else 'Chế độ lấy ID: nhắn /id cho bot, sau đó điền OWNER_ID và khởi động lại.',flush=True)
+    print('AZAI V3.3 đang chạy.' if OWNER else 'Chế độ lấy ID: nhắn /id cho bot, sau đó điền OWNER_ID và khởi động lại.',flush=True)
     app.run_polling(allowed_updates=['message'],drop_pending_updates=False)
 if __name__=='__main__': main()
